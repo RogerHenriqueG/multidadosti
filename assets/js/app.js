@@ -1,6 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
     // Variáveis de Estado
-    let todosClientes = [];
     let clientesFiltrados = [];
     let filtroBusca = '';
     let filtroCidade = '';
@@ -8,6 +7,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let direcaoOrdenacao = 'asc'; // 'asc' ou 'desc'
     let paginaAtual = 1;
     const itensPorPagina = 10;
+    let searchTimeout = null;
 
     // Elementos do DOM
     const inputBusca = document.getElementById('search-input');
@@ -31,8 +31,8 @@ document.addEventListener('DOMContentLoaded', () => {
     inicializar();
 
     function inicializar() {
-        // Chamada AJAX para obter dados do backend PHP
-        fetch('api/clientes.php?action=report')
+        // Obter estatísticas e cidades consolidadas do backend PHP
+        fetch('api/clientes.php?action=stats')
             .then(response => {
                 if (!response.ok) {
                     throw new Error('Erro na resposta do servidor.');
@@ -40,31 +40,36 @@ document.addEventListener('DOMContentLoaded', () => {
                 return response.json();
             })
             .then(dados => {
-                todosClientes = dados;
-                clientesFiltrados = [...todosClientes];
-                
+                // Popular estatísticas
+                statTotal.textContent = dados.total_clientes;
+                statCidades.textContent = dados.total_cidades;
+                statCidadeTop.textContent = dados.cidade_top;
+                statCidadeTopCount.textContent = `${dados.cidade_top_count} ${dados.cidade_top_count === 1 ? 'cliente' : 'clientes'}`;
+
+                // Popular dropdown de cidades
+                selectCidade.innerHTML = '<option value="">Todas as Cidades</option>';
+                dados.cidades.forEach(cidade => {
+                    const option = document.createElement('option');
+                    option.value = cidade;
+                    option.textContent = cidade;
+                    selectCidade.appendChild(option);
+                });
+
+                // Configurar eventos dos filtros
                 configurarFiltros();
-                calcularEstatisticas();
-                filtrarERenderizar();
+
+                // Carregar lista inicial de clientes
+                carregarEFiltrarClientes();
             })
             .catch(erro => {
-                console.error('Falha ao carregar dados:', erro);
-                exibirErro('Não foi possível carregar os dados dos clientes.');
+                console.error('Falha ao carregar dados iniciais:', erro);
+                exibirErro('Não foi possível carregar as informações iniciais.');
             });
     }
 
     // Configuração dos controles de filtragem e eventos
     function configurarFiltros() {
-        // 1. Popular Dropdown de Cidades dinamicamente
-        const cidades = [...new Set(todosClientes.map(c => c.cidade))].sort();
-        cidades.forEach(cidade => {
-            const option = document.createElement('option');
-            option.value = cidade;
-            option.textContent = cidade;
-            selectCidade.appendChild(option);
-        });
-
-        // 2. Evento do input de busca (tempo real)
+        // Evento do input de busca (tempo real com debounce)
         inputBusca.addEventListener('input', (e) => {
             filtroBusca = e.target.value.trim().toLowerCase();
             
@@ -75,25 +80,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnLimparBusca.style.display = 'none';
             }
             
-            filtrarERenderizar();
+            clearTimeout(searchTimeout);
+            searchTimeout = setTimeout(() => {
+                carregarEFiltrarClientes();
+            }, 300);
         });
 
-        // 3. Evento para limpar busca
+        // Evento para limpar busca
         btnLimparBusca.addEventListener('click', () => {
             inputBusca.value = '';
             filtroBusca = '';
             btnLimparBusca.style.display = 'none';
             inputBusca.focus();
-            filtrarERenderizar();
+            carregarEFiltrarClientes();
         });
 
-        // 4. Evento do select de cidade
+        // Evento do select de cidade
         selectCidade.addEventListener('change', (e) => {
             filtroCidade = e.target.value;
-            filtrarERenderizar();
+            carregarEFiltrarClientes();
         });
 
-        // 5. Eventos de navegação da paginação
+        // Eventos de navegação da paginação
         btnAnt.addEventListener('click', () => {
             if (paginaAtual > 1) {
                 paginaAtual--;
@@ -112,61 +120,50 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Calcular estatísticas com base na base total de clientes
-    function calcularEstatisticas() {
-        if (todosClientes.length === 0) return;
+    // Carrega clientes do backend aplicando filtros e busca
+    function carregarEFiltrarClientes() {
+        // Exibir loading na tabela
+        containerRelatorio.innerHTML = `
+            <div class="loading-state">
+                <div class="spinner"></div>
+                <p>Carregando dados dos clientes...</p>
+            </div>
+        `;
+        areaPaginacao.style.display = 'none';
 
-        // Total de clientes
-        statTotal.textContent = todosClientes.length;
+        const url = `api/clientes.php?action=list&search=${encodeURIComponent(filtroBusca)}&cidade=${encodeURIComponent(filtroCidade)}`;
 
-        // Cidades atendidas
-        const cidadesUnicas = new Set(todosClientes.map(c => c.cidade));
-        statCidades.textContent = cidadesUnicas.size;
+        fetch(url)
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error('Erro na resposta do servidor.');
+                }
+                return response.json();
+            })
+            .then(dados => {
+                clientesFiltrados = dados;
+                
+                // Aplicar ordenação nos novos dados locais
+                ordenarDados();
 
-        // Cidade principal (mais clientes)
-        const contagemCidades = {};
-        todosClientes.forEach(c => {
-            contagemCidades[c.cidade] = (contagemCidades[c.cidade] || 0) + 1;
-        });
+                // Resetar para a primeira página
+                paginaAtual = 1;
 
-        let topCidade = '';
-        let maxClientes = 0;
-        for (const [cidade, qtd] of Object.entries(contagemCidades)) {
-            if (qtd > maxClientes) {
-                maxClientes = qtd;
-                topCidade = cidade;
-            }
-        }
-
-        statCidadeTop.textContent = topCidade;
-        statCidadeTopCount.textContent = `${maxClientes} ${maxClientes === 1 ? 'cliente' : 'clientes'}`;
+                // Renderizar contagem
+                badgeContagem.textContent = `${clientesFiltrados.length} ${clientesFiltrados.length === 1 ? 'registro encontrado' : 'registros encontrados'}`;
+                badgeContagem.className = clientesFiltrados.length === 0 ? 'badge neutral' : 'badge';
+                
+                renderizarTabela();
+            })
+            .catch(erro => {
+                console.error('Falha ao carregar clientes filtrados:', erro);
+                exibirErro('Não foi possível carregar os dados dos clientes.');
+            });
     }
 
-    // Filtra os dados com base nos inputs atuais, ordena e depois renderiza a tabela
-    function filtrarERenderizar() {
-        clientesFiltrados = todosClientes.filter(cliente => {
-            // Filtro por cidade
-            const atendeCidade = !filtroCidade || cliente.cidade === filtroCidade;
-            
-            // Filtro por texto
-            const atendeBusca = !filtroBusca || 
-                cliente.nome.toLowerCase().includes(filtroBusca) ||
-                cliente.email.toLowerCase().includes(filtroBusca) ||
-                cliente.cidade.toLowerCase().includes(filtroBusca);
-
-            return atendeCidade && atendeBusca;
-        });
-
-        // Aplicar ordenação
+    // Ordena dados localmente e renderiza a tabela sem nova requisição de rede
+    function ordenarERenderizar() {
         ordenarDados();
-
-        // Resetar para a primeira página ao filtrar ou ordenar
-        paginaAtual = 1;
-
-        // Renderizar
-        badgeContagem.textContent = `${clientesFiltrados.length} ${clientesFiltrados.length === 1 ? 'registro encontrado' : 'registros encontrados'}`;
-        badgeContagem.className = clientesFiltrados.length === 0 ? 'badge neutral' : 'badge';
-        
         renderizarTabela();
     }
 
@@ -278,7 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     colunaOrdenacao = coluna;
                     direcaoOrdenacao = 'asc';
                 }
-                filtrarERenderizar();
+                ordenarERenderizar();
             });
         });
 
